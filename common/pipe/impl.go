@@ -32,6 +32,7 @@ func (o *pipeOption) isFull(curSize int32) bool {
 type pipe struct {
 	sync.Mutex
 	data        buf.MultiBuffer
+	queuedBytes int32 // Sum of buffer lengths, protected by Mutex.
 	readSignal  *signal.Notifier
 	writeSignal *signal.Notifier
 	done        *done.Instance
@@ -46,17 +47,15 @@ var (
 )
 
 func (p *pipe) Len() int32 {
-	data := p.data
-	if data == nil {
-		return 0
-	}
-	return data.Len()
+	p.Lock()
+	defer p.Unlock()
+	return p.queuedBytes
 }
 
 func (p *pipe) getState(forRead bool) error {
 	switch p.state {
 	case open:
-		if !forRead && p.option.isFull(p.data.Len()) {
+		if !forRead && p.option.isFull(p.queuedBytes) {
 			return errBufferFull
 		}
 		return nil
@@ -85,6 +84,7 @@ func (p *pipe) readMultiBufferInternal() (buf.MultiBuffer, error) {
 
 	data := p.data
 	p.data = nil
+	p.queuedBytes = 0
 	return data, nil
 }
 
@@ -125,31 +125,37 @@ func (p *pipe) ReadMultiBufferTimeout(d time.Duration) (buf.MultiBuffer, error) 
 	}
 }
 
-func (p *pipe) writeMultiBufferInternal(mb buf.MultiBuffer) error {
+func (p *pipe) writeMultiBufferInternal(mb buf.MultiBuffer, size int32) (bool, error) {
 	p.Lock()
 	defer p.Unlock()
 
 	if err := p.getState(false); err != nil {
-		return err
+		return false, err
 	}
 
-	if p.data == nil {
+	// A read drains the entire queue. Only the first write needs to wake a reader.
+	empty := p.data == nil
+	p.queuedBytes += size
+	if empty {
 		p.data = mb
 	} else {
 		p.data, _ = buf.MergeMulti(p.data, mb)
 	}
-	return nil
+	return empty, nil
 }
 
 func (p *pipe) WriteMultiBuffer(mb buf.MultiBuffer) error {
-	if mb.IsEmpty() {
+	size := mb.Len()
+	if size == 0 {
 		return nil
 	}
 
 	for {
-		err := p.writeMultiBufferInternal(mb)
+		notify, err := p.writeMultiBufferInternal(mb, size)
 		if err == nil {
-			p.readSignal.Signal()
+			if notify {
+				p.readSignal.Signal()
+			}
 			return nil
 		}
 
@@ -194,6 +200,7 @@ func (p *pipe) Interrupt() {
 	if !p.data.IsEmpty() {
 		buf.ReleaseMulti(p.data)
 		p.data = nil
+		p.queuedBytes = 0
 		if p.state == closed {
 			p.state = errord
 		}
