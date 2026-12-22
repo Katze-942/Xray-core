@@ -68,7 +68,7 @@ jobs:
           Linux amd64 build of the my-fork branch.
 
           Source commit: ${GITHUB_SHA}
-          Base release: v26.10.21
+          Base release: v26.12.22
 
           REALITY accepts clients with a classical X25519 key share as well as
           clients offering X25519MLKEM768. Hybrid key exchange support is retained.
