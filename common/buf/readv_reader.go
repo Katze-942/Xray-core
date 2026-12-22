@@ -4,6 +4,7 @@ package buf
 
 import (
 	"io"
+	"net"
 	"sync/atomic"
 	"syscall"
 
@@ -50,26 +51,29 @@ type multiReader interface {
 	Clear()
 }
 
-// ReadVReader is a Reader that uses readv(2) syscall to read data.
+// ReadVReader uses adaptive reads for TCP and readv for other streams.
 type ReadVReader struct {
 	io.Reader
 	rawConn syscall.RawConn
-	mr      multiReader
+	mr      multiReader // nil for adaptive TCP reads
 	alloc   allocStrategy
 	counter stats.Counter
 }
 
 // NewReadVReader creates a new ReadVReader.
 func NewReadVReader(reader io.Reader, rawConn syscall.RawConn, counter stats.Counter) *ReadVReader {
-	return &ReadVReader{
+	r := &ReadVReader{
 		Reader:  reader,
 		rawConn: rawConn,
 		alloc: allocStrategy{
 			current: 1,
 		},
-		mr:      newMultiReader(),
 		counter: counter,
 	}
+	if _, tcp := reader.(*net.TCPConn); !tcp {
+		r.mr = newMultiReader()
+	}
+	return r
 }
 
 func (r *ReadVReader) readMulti() (MultiBuffer, error) {
@@ -128,6 +132,24 @@ func (r *ReadVReader) ReadMultiBuffer() (MultiBuffer, error) {
 		}
 		if r.counter != nil && b != nil {
 			r.counter.Add(int64(b.Len()))
+		}
+		return MultiBuffer{b}, err
+	}
+
+	// A full first read promotes only this TCP stream. A single Read
+	// delivers short messages immediately, without waiting to fill the buffer.
+	if r.mr == nil {
+		b := NewWithSize(32 * 1024)
+		n, err := b.ReadFrom(r.Reader)
+		if n < Size {
+			r.alloc.current = 1
+		}
+		if n == 0 {
+			b.Release()
+			return nil, err
+		}
+		if r.counter != nil {
+			r.counter.Add(n)
 		}
 		return MultiBuffer{b}, err
 	}
