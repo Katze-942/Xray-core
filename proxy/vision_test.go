@@ -133,3 +133,46 @@ func TestTlsRecordEnd(t *testing.T) {
 		}
 	}
 }
+
+func TestVisionLargeTCPRead(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		batch    []byte
+		boundary int
+	}{
+		{"full adaptive read", bytes.Repeat([]byte{42}, 32*1024), 32 * 1024},
+		{"partial record", tlsRecord(0x17, 16401)[:buf.Size+1], buf.Size + 1},
+		{"complete record", tlsRecord(0x17, 16401), 16406},
+		{"record boundary", append(tlsRecord(0x17, 16401), tlsRecord(0x17, 16384)[:500]...), 16406},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			uuid := make([]byte, 16)
+			state := NewTrafficState(uuid)
+			state.NumberOfPacketToFilter = 0
+			state.IsTLS, state.IsTLS12orAbove, state.EnableXtls = true, true, true
+			padded, raw := &recordWriter{}, &recordConn{}
+			w := NewVisionWriter(padded, state, true, ctx, raw, nil, nil)
+			b := buf.NewWithSize(32 * 1024)
+			if _, err := b.Write(tc.batch); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.WriteMultiBuffer(buf.MultiBuffer{b}); err != nil {
+				t.Fatal(err)
+			}
+			reader := NewTrafficState(uuid)
+			var got []byte
+			for _, frame := range padded.mb {
+				data := XtlsUnpadding(frame, reader, true, ctx)
+				got = append(got, data.Bytes()...)
+				data.Release()
+			}
+			if len(got) != tc.boundary {
+				t.Fatalf("padding ended at %d, want %d", len(got), tc.boundary)
+			}
+			if !bytes.Equal(append(got, raw.written.Bytes()...), tc.batch) {
+				t.Fatal("stream changed")
+			}
+		})
+	}
+}

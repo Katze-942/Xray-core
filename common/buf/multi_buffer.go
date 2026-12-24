@@ -176,7 +176,12 @@ func SplitSize(mb MultiBuffer, size int32) (MultiBuffer, MultiBuffer) {
 	}
 
 	if mb[0].Len() > size {
-		b := New()
+		var b *Buffer
+		if size > Size {
+			b = NewWithSize(size)
+		} else {
+			b = New()
+		}
 		copy(b.Extend(size), mb[0].BytesTo(size))
 		mb[0].Advance(size)
 		return mb, MultiBuffer{b}

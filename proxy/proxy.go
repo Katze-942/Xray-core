@@ -467,6 +467,15 @@ func ReshapeMultiBuffer(ctx context.Context, buffer buf.MultiBuffer) buf.MultiBu
 	mb2 := make(buf.MultiBuffer, 0, len(buffer)+needReshape)
 	toPrint := ""
 	for i, buffer1 := range buffer {
+		// Adaptive TCP reads can span several Vision frames. Leave room
+		// for the UUID and command header in every frame.
+		for buffer1.Len() > buf.Size {
+			const payload = buf.Size - 21
+			frame := buf.New()
+			copy(frame.Extend(payload), buffer1.BytesTo(payload))
+			buffer1.Advance(payload)
+			mb2 = append(mb2, frame)
+		}
 		if buffer1.Len() >= buf.Size-21 {
 			index := int32(bytes.LastIndex(buffer1.Bytes(), TlsApplicationDataStart))
 			if index < 21 || index > buf.Size-21 {
